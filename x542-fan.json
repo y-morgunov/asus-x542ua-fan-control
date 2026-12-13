@@ -1,0 +1,5 @@
+{
+  "boot": "balanced",
+  "silent": [22, 30, 39, 52],
+  "balanced": [40, 48, 56, 68]
+}

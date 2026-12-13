@@ -1,0 +1,105 @@
+"""Simulated EC only. No privileges or ACPI access needed."""
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import fan
+
+
+class Fake:
+    def __init__(self):
+        self.data = fan.FACTORY.copy()
+        self.writes = []
+        self.read = self.data.__getitem__
+        self.sample = lambda: (43, 2900)
+        self.check_rotation = lambda: None
+
+    def write(self, address, value):
+        self.writes.append((address, value))
+        self.data[address] = value
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.mark = Path(folder.name) / "pending"
+        self.hw = Fake()
+
+    def start(self):
+        fan.run(self.hw, self.mark, "silent", fan.curve("silent", {}))
+
+    def test_boundaries(self):
+        self.assertEqual([fan.goal(t, fan.PROFILES["silent"]) for t in (54, 55, 59, 63, 65)],
+                         [22, 30, 39, 52, None])
+
+    def test_reject_invalid(self):
+        for v in ([0]*4, [22]*4, [22, 30, 39, 75], [22], [39, 30, 39, 52]):
+            with self.assertRaises(RuntimeError):
+                fan.curve("silent", {"silent": v})
+        with self.assertRaises(RuntimeError):
+            fan.Hardware().write(0x700, 0)
+
+    def test_mismatch(self):
+        self.hw.data[0x597] = 1
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.assertFalse(self.hw.writes)
+
+    def test_warm(self):
+        self.hw.sample = lambda: (55, 3100)
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.assertFalse(self.hw.writes)
+
+    @patch("fan.notify", side_effect=OSError("watchdog"))
+    def test_watchdog(self, notify):
+        with self.assertRaises(OSError):
+            self.start()
+        self.assertIn((fan.SPEED, 22), self.hw.writes)
+        self.assertFalse(self.mark.exists())
+        self.assertEqual(self.hw.data, fan.FACTORY)
+
+    def test_interrupted_write(self):
+        write = self.hw.write
+
+        def fail_once(address, value):
+            if len(self.hw.writes) == 3:
+                self.hw.write = write
+                raise OSError("ACPI")
+            write(address, value)
+
+        self.hw.write = fail_once
+        with self.assertRaises(OSError):
+            self.start()
+        self.assertEqual(self.hw.data, fan.FACTORY)
+        self.assertFalse(self.mark.exists())
+
+    @patch("fan.time.sleep")
+    def test_failed_restore(self, sleep):
+        self.mark.touch()
+        self.hw.write = lambda *_: (_ for _ in ()).throw(OSError("EC busy"))
+        with self.assertRaises(RuntimeError):
+            fan.restore(self.hw, self.mark)
+        self.assertTrue(self.mark.exists())
+
+    def test_zero_tach(self):
+        hw = fan.Hardware()
+        hw.rpm = lambda: 0
+        hw.read = lambda _: 40
+        with patch("fan.hwmon", return_value=self.mark.parent):
+            (self.mark.parent / "temp1_input").write_text("40000")
+            with self.assertRaisesRegex(RuntimeError, "Outside limits"):
+                hw.sample()
+
+    def test_legacy_conflict(self):
+        with patch("fan.os.geteuid", return_value=0), patch("fan.platform_check"), \
+             patch("fan.STATE", self.mark.parent), patch("fan.legacy_active", return_value=True), \
+             patch("fan.sys.argv", ["fan", "silent"]):
+            with self.assertRaisesRegex(RuntimeError, "x542-quiet"):
+                fan.main()
+
+
+if __name__ == "__main__":
+    unittest.main()

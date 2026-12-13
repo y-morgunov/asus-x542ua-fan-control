@@ -1,0 +1,19 @@
+[Unit]
+Description=Experimental ASUS X542UA fan controller
+Conflicts=sleep.target
+Before=sleep.target
+
+[Service]
+Type=notify
+ExecStartPre=/usr/bin/modprobe acpi_call
+ExecStartPre=/usr/bin/modprobe ec_sys write_support=0
+ExecStart=/usr/local/bin/x542-fan daemon
+ExecStopPost=/usr/local/bin/x542-fan recover
+WatchdogSec=8
+WatchdogSignal=SIGKILL
+TimeoutStartSec=15
+TimeoutStopSec=15
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
