@@ -185,10 +185,35 @@ def legacy_active():
             subprocess.run(["systemctl", "is-active", "--quiet", "x542-quiet.service"]).returncode == 0)
 
 
+def sleep_transition(action):
+    sleeping = STATE / "sleeping"
+    if action == "resume":
+        if sleeping.exists():
+            restart = sleeping.read_text() == "active"
+            sleeping.unlink()
+            require(not MARK.exists(), "Outstanding recovery required")
+            if restart:
+                subprocess.run(["systemctl", "--no-block", "start", UNIT], check=True)
+        return
+    # Block new starts before checking the unit, including during recovery.
+    sleeping.touch(exist_ok=False)
+    try:
+        state = subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", UNIT],
+                               capture_output=True, text=True, check=True).stdout.strip()
+        if state == "active":
+            sleeping.write_text("active")
+        if state not in ("inactive", "failed"):
+            subprocess.run(["systemctl", "stop", UNIT], check=True)
+        require(not MARK.exists(), "Factory recovery incomplete")
+    except Exception:
+        sleeping.unlink(missing_ok=True)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["status", "silent", "balanced", "factory",
-                                           "recover", "daemon"])
+                                           "recover", "daemon", "prepare-sleep", "resume"])
     action = parser.parse_args().action
     if action == "status":
         subprocess.run(["systemctl", "show", UNIT, "-p", "ActiveState", "-p", "StatusText"])
@@ -200,6 +225,9 @@ def main():
     require(os.geteuid() == 0, "Run with sudo")
     platform_check()
     STATE.mkdir(mode=0o700, exist_ok=True)
+    if action in ("prepare-sleep", "resume"):
+        sleep_transition(action)
+        return
     require(not legacy_active(), "Stop x542-quiet.service first")
     if action == "factory":
         subprocess.run(["systemctl", "stop", UNIT], check=True)

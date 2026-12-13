@@ -1,10 +1,12 @@
 [Unit]
 Description=Experimental ASUS X542UA fan controller
-Conflicts=sleep.target
-Before=sleep.target
+ConditionPathExists=!/run/x542-fan/sleeping
+After=systemd-modules-load.service
 
 [Service]
 Type=notify
+ExecStartPre=/usr/bin/modprobe coretemp
+ExecStartPre=/usr/bin/modprobe asus_nb_wmi
 ExecStartPre=/usr/bin/modprobe acpi_call
 ExecStartPre=/usr/bin/modprobe ec_sys write_support=0
 ExecStart=/usr/local/bin/x542-fan daemon

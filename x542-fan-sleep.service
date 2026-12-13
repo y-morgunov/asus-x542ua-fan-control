@@ -1,0 +1,15 @@
+[Unit]
+Description=Restore ASUS factory cooling during sleep and resume the previous profile
+Before=sleep.target
+StopWhenUnneeded=yes
+ConditionPathExists=/run/x542-fan
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/x542-fan prepare-sleep
+ExecStop=/usr/local/bin/x542-fan resume
+TimeoutStartSec=45
+
+[Install]
+RequiredBy=sleep.target

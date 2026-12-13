@@ -93,6 +93,31 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Outside limits"):
                 hw.sample()
 
+    def sleep_cycle(self, state):
+        with patch("fan.STATE", self.mark.parent), patch("fan.MARK", self.mark), \
+             patch("fan.subprocess.run") as run:
+            run.return_value.stdout = state
+            fan.sleep_transition("prepare-sleep")
+            self.assertTrue((fan.STATE / "sleeping").exists())
+            fan.sleep_transition("resume")
+            self.assertFalse((fan.STATE / "sleeping").exists())
+            return [c.args[0] for c in run.call_args_list[1:]]
+
+    def test_resume_previous_profile(self):
+        self.assertEqual(self.sleep_cycle("active"), [
+            ["systemctl", "stop", fan.UNIT],
+            ["systemctl", "--no-block", "start", fan.UNIT]])
+
+    def test_sleep_keeps_factory(self):
+        for state in ("inactive", "failed"):
+            self.assertEqual(self.sleep_cycle(state), [])
+
+    def test_sleep_requires_recovery(self):
+        self.mark.touch()
+        with self.assertRaisesRegex(RuntimeError, "recovery incomplete"):
+            self.sleep_cycle("active")
+        self.assertFalse((self.mark.parent / "sleeping").exists())
+
     def test_legacy_conflict(self):
         with patch("fan.os.geteuid", return_value=0), patch("fan.platform_check"), \
              patch("fan.STATE", self.mark.parent), patch("fan.legacy_active", return_value=True), \
