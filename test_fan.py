@@ -44,7 +44,7 @@ class Tests(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 fan.run(self.hw, self.mark, "silent", fan.PROFILES["silent"], path)
         self.assertIn("STATUS=high:", seen[-1])
-        self.assertEqual([v for a,v in self.hw.writes if a == fan.SPEED], [22,60,74])
+        self.assertEqual([v for a,v in self.hw.writes if a == fan.SPEED], [20,60,74])
         self.assertEqual(self.hw.data, fan.FACTORY)
 
     def test_reject_live_invalid(self):
@@ -58,11 +58,36 @@ class Tests(unittest.TestCase):
             self.assertEqual(path.read_text(), "silent")
 
     def test_boundaries(self):
-        self.assertEqual([fan.goal(t, fan.PROFILES["silent"]) for t in (54, 55, 59, 63, 65)],
-                         [22, 30, 39, 52, None])
+        temps = (54, 55, 59, 63, 65, 68, 69)
+        for name, expected in (("silent", [20]*6 + [None]),
+                               ("balanced", [40,48,56,68,None,None,None]),
+                               ("high", [60,65,70,74,None,None,None])):
+            self.assertEqual([fan.goal(t, fan.PROFILES[name], name) for t in temps], expected)
+
+    def test_threshold_order(self):
+        write = self.hw.write
+        def checked(a, v):
+            write(a, v)
+            for base in fan.TABLES:
+                row = [self.hw.read(base+i) for i in range(8)]
+                self.assertEqual(row, sorted(set(row)))
+        self.hw.write = checked
+        active = None
+        for profile in ("silent", "balanced", "high", "silent"):
+            active = fan.thresholds(self.hw, profile, active)
+            self.assertEqual(self.hw.read(0x537), 69 if profile == "silent" else 65)
+        self.mark.touch()
+        fan.restore(self.hw, self.mark)
+        self.assertEqual(self.hw.data, fan.FACTORY)
+
+    def test_tach_margin(self):
+        self.hw.sample = lambda: (43, 930)
+        with patch("fan.notify", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.start()
+        self.assertIn((fan.SPEED, 22), self.hw.writes)
 
     def test_reject_invalid(self):
-        for v in ([0]*4, [22]*4, [22, 30, 39, 75], [22], [39, 30, 39, 52]):
+        for v in ([0]*4, [19]*4, [22, 30, 39, 75], [22], [39, 30, 39, 52]):
             with self.assertRaises(RuntimeError):
                 fan.curve("silent", {"silent": v})
         with self.assertRaises(RuntimeError):
@@ -84,7 +109,7 @@ class Tests(unittest.TestCase):
     def test_watchdog(self, notify):
         with self.assertRaises(OSError):
             self.start()
-        self.assertIn((fan.SPEED, 22), self.hw.writes)
+        self.assertIn((fan.SPEED, 20), self.hw.writes)
         self.assertFalse(self.mark.exists())
         self.assertEqual(self.hw.data, fan.FACTORY)
 

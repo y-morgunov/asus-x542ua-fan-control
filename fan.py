@@ -18,7 +18,7 @@ ACPI = Path("/proc/acpi/call")
 TACH = Path("/sys/kernel/debug/ec/ec0/io")
 SPEED = 0x548
 PROFILES = {
-    "silent": [22, 30, 39, 52],
+    "silent": [20, 20, 20, 20],
     "balanced": [40, 48, 56, 68],
     "high": [60, 65, 70, 74],
 }
@@ -31,6 +31,8 @@ QUIET = {0x540: 40}
 for start, (original, modified) in TABLES.items():
     FACTORY.update(enumerate(original, start))
     QUIET.update(reversed(list(enumerate(modified, start))))
+SILENT = QUIET.copy()
+SILENT.update(enumerate([69, 70, 71, 72, 73, 74], 0x537))
 # Lower the thresholds in ascending order before restoring hysteresis.
 RESTORE = [SPEED, *sorted(set(QUIET) - {0x540}), 0x540]
 
@@ -49,15 +51,16 @@ def platform_check():
 
 def curve(profile, config):
     values = config.get(profile, PROFILES[profile])
+    floor = PROFILES["silent"] if profile == "silent" else [22, 30, 39, 52]
     require(isinstance(values, list) and len(values) == 4 and
             all(type(v) is int and low <= v <= 74
-                for v, low in zip(values, PROFILES["silent"])) and
+                for v, low in zip(values, floor)) and
             values == sorted(values), "Invalid curve for " + profile)
     return values
 
 
-def goal(temp, values):
-    if temp >= 65:
+def goal(temp, values, profile):
+    if temp >= (69 if profile == "silent" else 65):
         return None
     return values[sum(temp >= boundary for boundary in (55, 59, 63))]
 
@@ -82,8 +85,8 @@ class Hardware:
         return value
 
     def write(self, address, value):
-        require((address == SPEED and 22 <= value <= 74) or
-                (address in QUIET and value in (QUIET[address], FACTORY[address])),
+        require((address == SPEED and 20 <= value <= 74) or
+                (address in QUIET and value in (QUIET[address], SILENT[address], FACTORY[address])),
                 "Invalid EC write")
         if self.read(address) != value:
             require(acpi("WRAM", address, value) == 1, "EC write rejected")
@@ -171,25 +174,45 @@ def select_profile(selection, name):
         pending.replace(selection)
 
 
+def thresholds(hw, profile, previous=None):
+    target = SILENT if profile == "silent" else QUIET
+    if previous is None:
+        changes = target
+    else:
+        verify(hw, previous)
+        # Raise high thresholds first. Lower low thresholds first.
+        changes = {a: target[a] for a in sorted(target, reverse=target is SILENT)
+                   if target[a] != previous[a]}
+    for address, value in changes.items():
+        hw.write(address, value)
+    verify(hw, target)
+    return target
+
+
 def run(hw, mark, profile, values, selection=None):
     require(not mark.exists(), "Outstanding recovery required")
     verify(hw, FACTORY)
     require(hw.sample()[0] < 55, "Wait until below 55 C")
     mark.touch(exist_ok=False)
     try:
-        for address, value in QUIET.items():
-            hw.write(address, value)
-        verify(hw, QUIET)
+        active = thresholds(hw, profile)
+        minimum = 20
         ready = "READY=1\n"
         next_check = 0.0
         while True:
             temp, rpm = hw.sample()
             if time.monotonic() >= next_check:
-                verify(hw, QUIET)
+                verify(hw, active)
                 next_check = time.monotonic() + 10
             if selection is not None and selection.exists() and selection.read_text().strip() != profile:
                 profile, values = read_profile(selection)
-            target = goal(temp, values)
+                active = thresholds(hw, profile, active)
+                temp, rpm = hw.sample()
+            if rpm < 940:
+                minimum = 22
+            target = goal(temp, values, profile)
+            if target is not None:
+                target = max(minimum, target)
             current = hw.read(SPEED)
             if target is not None and not target <= current <= target + 1:
                 hw.write(SPEED, target)

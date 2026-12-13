@@ -36,15 +36,15 @@ Start below 55 °C. Watch the live **StatusText** while active. ASUS hwmon can r
 
 ## Profiles and startup
 
-Edit /etc/x542-fan.json and reselect the profile. Four integers are EC control values, not percentages or rpm. Use nondecreasing values up to 74, no lower than the Silent row. All three profiles share temperature tables. Use balanced for Medium in JSON. To reload edits to the current profile, restart it without `--live` below 55 °C.
+Edit /etc/x542-fan.json and reselect the profile. Four integers are EC control values, not percentages or rpm. Use nondecreasing values up to 74, with a minimum of 20 for Silent and 22, 30, 39 and 52 respectively for the other profiles. Silent extends the fourth value up to 69 °C. Upgrades keep existing JSON. Set `"silent": [20, 20, 20, 23]` for the new curve. Use balanced for Medium in JSON. To reload edits to the current profile, restart it without `--live` below 55 °C.
 
-| Profile | Below 55 °C | 55–58 °C | 59–62 °C | 63–64 °C |
-|---|---:|---:|---:|---:|
-| silent | 22 | 30 | 39 | 52 |
-| balanced (Medium) | 40 | 48 | 56 | 68 |
-| high | 60 | 65 | 70 | 74 |
+| Profile | Below 55 °C | 55–58 °C | 59–62 °C | 63–64 °C | 65–68 °C |
+|---|---:|---:|---:|---:|---:|
+| silent | 20 | 20 | 20 | 23 | 23 |
+| balanced (Medium) | 40 | 48 | 56 | 68 | — |
+| high | 60 | 65 | 70 | 74 | — |
 
-At 65 °C the daemon stops adjusting speed. At 69 °C, below 850 rpm, on sensor failure or detected table drift it exits and attempts recovery. systemd retries recovery on exit if needed and watches for an 8-second stall. Before sleep, `x542-fan-sleep.service` stops the controller. Incomplete recovery can prevent sleep. On wake it starts the previous profile only if the service was active before sleep. Fan control stays off in factory mode until manual startup or reboot. A failed safety check leaves the service stopped. Check `sudo journalctl -b -u x542-fan -u x542-fan-sleep` before retrying.
+Both first thresholds in Silent are 69 °C. The target is around 1000 rpm and actual speeds can be higher during transitions. Below 940 rpm the signal floor rises to 22 until the service restarts. Medium and High stop adjusting speed at 65 °C. At 69 °C, below 850 rpm, on sensor failure or detected table drift it exits and attempts recovery. systemd retries recovery on exit if needed and watches for an 8-second stall. Before sleep, `x542-fan-sleep.service` stops the controller. Incomplete recovery can prevent sleep. On wake it starts the previous profile only if the service was active before sleep. Fan control stays off in factory mode until manual startup or reboot. A failed safety check leaves the service stopped. Check `sudo journalctl -b -u x542-fan -u x542-fan-sleep` before retrying.
 
 Startup is opt-in. After supervised testing, set `"boot": "silent"` in `/etc/x542-fan.json` for quiet startup. The sample defaults to balanced.
 
