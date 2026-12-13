@@ -26,7 +26,9 @@ Installation preserves existing JSON and enables the sleep helper. Profile start
 sudo x542-fan silent
 watch -n 2 x542-fan status
 # Press Ctrl+C to exit watch. The service keeps running.
-sudo x542-fan balanced
+sudo x542-fan --live medium
+sudo x542-fan --live high
+sudo x542-fan --live silent
 sudo x542-fan factory
 ```
 
@@ -34,12 +36,13 @@ Start below 55 °C. Watch the live **StatusText** while active. ASUS hwmon can r
 
 ## Profiles and startup
 
-Edit /etc/x542-fan.json and reselect the profile. Four integers are EC control values, not percentages or rpm. Use nondecreasing values up to 74, no lower than the Silent row. Both profiles use the same temperature tables. Balanced is a more conservative preset that has not been measured on the laptop.
+Edit /etc/x542-fan.json and reselect the profile. Four integers are EC control values, not percentages or rpm. Use nondecreasing values up to 74, no lower than the Silent row. All three profiles share temperature tables. Use balanced for Medium in JSON. To reload edits to the current profile, restart it without `--live` below 55 °C.
 
 | Profile | Below 55 °C | 55–58 °C | 59–62 °C | 63–64 °C |
 |---|---:|---:|---:|---:|
 | silent | 22 | 30 | 39 | 52 |
-| balanced | 40 | 48 | 56 | 68 |
+| balanced (Medium) | 40 | 48 | 56 | 68 |
+| high | 60 | 65 | 70 | 74 |
 
 At 65 °C the daemon stops adjusting speed. At 69 °C, below 850 rpm, on sensor failure or detected table drift it exits and attempts recovery. systemd retries recovery on exit if needed and watches for an 8-second stall. Before sleep, `x542-fan-sleep.service` stops the controller. Incomplete recovery can prevent sleep. On wake it starts the previous profile only if the service was active before sleep. Fan control stays off in factory mode until manual startup or reboot. A failed safety check leaves the service stopped. Check `sudo journalctl -b -u x542-fan -u x542-fan-sleep` before retrying.
 
@@ -53,3 +56,9 @@ x542-fan status
 ```
 
 Manual selections last for the current boot. At the next boot the service loads modules and uses the JSON **boot** profile. Verify with `x542-fan status`. Factory alone leaves autostart enabled. Use `sudo systemctl disable --now x542-fan` to stop and disable. Remove with `sudo ./uninstall.sh`. The configuration and kernel modules are retained.
+
+## Cinnamon menu
+
+Copy `cinnamon/x542-fan@yura-local` into `~/.local/share/cinnamon/applets/` and add the fan applet through panel settings. The service installer leaves the panel alone. The Russian-language applet needs existing noninteractive sudo permission for `/usr/local/bin/x542-fan --live` with silent, balanced or high to switch profiles. It never grants permissions or asks for passwords.
+
+Click the fan → «Режим охлаждения» → Silent, Medium or High. The `--live` option switches a running controller without restarting it or changing boot. Switching was tested at light load. RPM changes gradually. The chart pairs CPU temperature and tachometer readings over 5–60 minutes. Profile changes reset statistics. Approximate ASUS fallback readings marked ~ are excluded.

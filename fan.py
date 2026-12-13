@@ -20,6 +20,7 @@ SPEED = 0x548
 PROFILES = {
     "silent": [22, 30, 39, 52],
     "balanced": [40, 48, 56, 68],
+    "high": [60, 65, 70, 74],
 }
 TABLES = {
     0x537: ([40, 45, 50, 55, 60, 65, 80, 90], [65, 67, 68, 69, 70, 71]),
@@ -153,7 +154,24 @@ def notify(text):
         sock.sendto(text.encode(), address if address[0] != "@" else "\0" + address[1:])
 
 
-def run(hw, mark, profile, values):
+def read_profile(selection):
+    config = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    require(all(k in {*PROFILES, "boot"} for k in config), "Unknown config key")
+    name = selection.read_text().strip() if selection.exists() else config.get("boot", "balanced")
+    require(name in PROFILES, "Unknown profile")
+    return name, curve(name, config)
+
+
+def select_profile(selection, name):
+    pending = selection.with_suffix(".new")
+    with (STATE / "selection.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending.write_text(name)
+        read_profile(pending)
+        pending.replace(selection)
+
+
+def run(hw, mark, profile, values, selection=None):
     require(not mark.exists(), "Outstanding recovery required")
     verify(hw, FACTORY)
     require(hw.sample()[0] < 55, "Wait until below 55 C")
@@ -169,6 +187,8 @@ def run(hw, mark, profile, values):
             if time.monotonic() >= next_check:
                 verify(hw, QUIET)
                 next_check = time.monotonic() + 10
+            if selection is not None and selection.exists() and selection.read_text().strip() != profile:
+                profile, values = read_profile(selection)
             target = goal(temp, values)
             current = hw.read(SPEED)
             if target is not None and not target <= current <= target + 1:
@@ -212,9 +232,13 @@ def sleep_transition(action):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["status", "silent", "balanced", "factory",
+    parser.add_argument("--live", action="store_true", help="Only switch an already running controller")
+    parser.add_argument("action", choices=["status", *PROFILES, "medium", "factory",
                                            "recover", "daemon", "prepare-sleep", "resume"])
-    action = parser.parse_args().action
+    args = parser.parse_args()
+    action = "balanced" if args.action == "medium" else args.action
+    if args.live and action not in PROFILES:
+        parser.error("--live requires a profile")
     if action == "status":
         subprocess.run(["systemctl", "show", UNIT, "-p", "ActiveState", "-p", "StatusText"])
         print("ASUS hwmon (may be stale):", (hwmon("asus") / "fan1_input").read_text().strip(), "rpm")
@@ -235,7 +259,20 @@ def main():
         return
     selection = STATE / "profile"
     if action in PROFILES:
-        selection.write_text(action)
+        if args.live:
+            require(not (STATE / "sleeping").exists(), "Preparing for sleep")
+            require(subprocess.run(["systemctl", "is-active", "--quiet", UNIT]).returncode == 0,
+                    "Controller is not active")
+            select_profile(selection, action)
+            for _ in range(12):
+                status = subprocess.check_output(["systemctl", "show", UNIT, "-p", "StatusText",
+                                                  "-p", "ActiveState"], text=True)
+                if "ActiveState=active" in status.splitlines() and any(
+                        line.startswith("StatusText=" + action + ":") for line in status.splitlines()):
+                    return
+                time.sleep(0.25)
+            raise RuntimeError("Profile change not confirmed")
+        select_profile(selection, action)
         subprocess.run(["systemctl", "restart", UNIT], check=True)
         return
     with (STATE / "lock").open("a") as lock:
@@ -247,11 +284,8 @@ def main():
         require(Path("/sys/module/ec_sys/parameters/write_support").read_text().strip() == "N",
                 "ec_sys must be read only")
         require("NOTIFY_SOCKET" in os.environ, "Start via systemd")
-        config = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
-        profile = selection.read_text().strip() if selection.exists() else config.get("boot", "balanced")
-        require(profile in PROFILES, "Unknown profile")
-        require(all(k in {*PROFILES, "boot"} for k in config), "Unknown config key")
-        run(hw, MARK, profile, curve(profile, config))
+        profile, values = read_profile(selection)
+        run(hw, MARK, profile, values, selection)
 
 
 if __name__ == "__main__":

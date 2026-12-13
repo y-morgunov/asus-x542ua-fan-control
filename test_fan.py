@@ -30,6 +30,33 @@ class Tests(unittest.TestCase):
     def start(self):
         fan.run(self.hw, self.mark, "silent", fan.curve("silent", {}))
 
+    def test_live_switch(self):
+        path = self.mark.parent / "profile"
+        seen = []
+        def change(message):
+            seen.append(message)
+            if len(seen) == 1:
+                fan.select_profile(path, "high")
+            else:
+                raise InterruptedError()
+        with patch("fan.STATE", path.parent), patch("fan.CONFIG", path.parent / "config"), \
+             patch("fan.time.sleep"), patch("fan.notify", side_effect=change):
+            with self.assertRaises(InterruptedError):
+                fan.run(self.hw, self.mark, "silent", fan.PROFILES["silent"], path)
+        self.assertIn("STATUS=high:", seen[-1])
+        self.assertEqual([v for a,v in self.hw.writes if a == fan.SPEED], [22,60,74])
+        self.assertEqual(self.hw.data, fan.FACTORY)
+
+    def test_reject_live_invalid(self):
+        path = self.mark.parent / "profile"
+        config = path.parent / "config"
+        config.write_text('{"high":[1,2,3,4]}')
+        with patch("fan.STATE", path.parent), patch("fan.CONFIG", config):
+            fan.select_profile(path, "silent")
+            with self.assertRaises(RuntimeError):
+                fan.select_profile(path, "high")
+            self.assertEqual(path.read_text(), "silent")
+
     def test_boundaries(self):
         self.assertEqual([fan.goal(t, fan.PROFILES["silent"]) for t in (54, 55, 59, 63, 65)],
                          [22, 30, 39, 52, None])
